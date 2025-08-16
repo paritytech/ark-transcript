@@ -15,11 +15,11 @@ use ark_std::{
     borrow::{Borrow,BorrowMut},
     io::{self, Read, Write}, // Result
     vec::Vec,
+    rand::{self,RngCore,CryptoRng},
 };
 use ark_serialize::{CanonicalSerialize};
 use ark_ff::{Field,PrimeField};
 
-use rand_core::{RngCore,CryptoRng};
 
 pub use sha3::{Shake128};
 pub use digest;
@@ -515,10 +515,10 @@ impl RngCore for Reader {
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         self.read_bytes(dest);
     }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
         self.fill_bytes(dest);
         Ok(())
     }
 }
-// impl<T: BorrowMut<Transcript>> CryptoRng for TranscriptIO<T> { }
+impl CryptoRng for Reader { }
 

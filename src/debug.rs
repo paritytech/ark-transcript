@@ -1,5 +1,5 @@
 
-use crate::{RngCore,CryptoRng};
+use crate::{rand,RngCore,CryptoRng};
 
 /// We need a constant `RngCore` for providing test vectors, both
 /// for ourselves and others usage.
@@ -11,7 +11,7 @@ impl RngCore for TestVectorFakeRng {
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         for i in dest.iter_mut() {  *i = 0;  }
     }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), ::rand_core::Error> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
         self.fill_bytes(dest);
         Ok(())
     }
