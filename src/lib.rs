@@ -432,6 +432,18 @@ impl Reader {
         buf
     }
 
+    /// Read a u128 from the transcript. Always succeed fully.
+    pub fn read_u128(&mut self) -> u128 {
+        u128::from_le_bytes(self.read_byte_array())
+    }
+
+    /// Sample a small 128 bit field element
+    ///
+    /// Insecure for some use cases, but handy for delinearization type tricks.
+    pub fn read_128bit_scalar<F: Field>(&mut self) -> F {
+        self.read_u128().into()
+    }
+
     /// Sample a `T` using `ark_std:::UniformRand`
     /// 
     /// Arkworks always does rejection sampling so far, so
