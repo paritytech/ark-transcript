@@ -1,7 +1,9 @@
 use crate::{*, debug::TestVectorFakeRng};
 
-#[test]
-fn transcript_v_witnesses() {
+/// Shorthand for the EVM-friendly Keccak-256 counter-mode transcript.
+type KeccakTranscript = Transcript<CounterXofHasher<Keccak256>>;
+
+fn run_transcript_v_witnesses<X: TranscriptXof>() {
     use ark_ed25519::Fr;
 
     // Check that the TranscriptRng is bound to the transcript and
@@ -15,10 +17,10 @@ fn transcript_v_witnesses() {
     let witness1 = b"witness data 1";
     let witness2 = b"witness data 2";
 
-    let mut t1 = Transcript::new_labeled(protocol_label);
-    let mut t2 = Transcript::new_labeled(protocol_label);
-    let mut t3 = Transcript::new_labeled(protocol_label);
-    let mut t4 = Transcript::new_labeled(protocol_label);
+    let mut t1: Transcript<X> = Transcript::new_labeled(protocol_label);
+    let mut t2: Transcript<X> = Transcript::new_labeled(protocol_label);
+    let mut t3: Transcript<X> = Transcript::new_labeled(protocol_label);
+    let mut t4: Transcript<X> = Transcript::new_labeled(protocol_label);
 
     t1.write_bytes(commitment1);
     t2.write_bytes(commitment2);
@@ -58,33 +60,31 @@ fn transcript_v_witnesses() {
     let s3: Fr = r3.read_reduce();
     let s4: Fr = r4.read_reduce();
 
-    // Transcript t1 has different commitments than t2, t3, t4, so
-    // it should produce distinct challenges from all of them.
     assert_ne!(s1, s2);
     assert_ne!(s1, s3);
     assert_ne!(s1, s4);
 
-    // Transcript t2 has different witness variables from t3, t4,
-    // so it should produce distinct challenges from all of them.
     assert_ne!(s2, s3);
     assert_ne!(s2, s4);
 
-    // Transcripts t3 and t4 have the same commitments and
-    // witnesses, so they should give different challenges only
-    // based on the RNG. Checking that they're equal in the
-    // presence of a bad RNG checks that the different challenges
-    // above aren't because the RNG is accidentally different.
     assert_eq!(s3, s4);
-
 }
 
+#[test]
+fn transcript_v_witnesses_shake128() {
+    run_transcript_v_witnesses::<Shake128>();
+}
 
 #[test]
-fn accumulation() {
+fn transcript_v_witnesses_keccak256() {
+    run_transcript_v_witnesses::<CounterXofHasher<Keccak256>>();
+}
+
+fn run_accumulation<X: TranscriptXof>() {
     let protocol_label = b"test collisions";
 
-    let mut t1 = Transcript::new_labeled(protocol_label);
-    let mut t2 = Transcript::new_blank_accumulator();
+    let mut t1: Transcript<X> = Transcript::new_labeled(protocol_label);
+    let mut t2: Transcript<X> = Transcript::new_blank_accumulator();
     t2.label(protocol_label);
 
     let commitment1 = b"commitment data 1";
@@ -95,20 +95,29 @@ fn accumulation() {
 
     t1.seperate();
     let v = t2.accumulator_finalize();
-    let mut t3 = Transcript::from_accumulation(v);
+    let mut t3: Transcript<X> = Transcript::from_accumulation(v);
 
     t1.write_bytes(commitment2);
     t3.write_bytes(commitment2);
 
     let c1: [u8; 32] = t1.challenge(b"challenge").read_byte_array();
     let c2: [u8; 32] = t3.challenge(b"challenge").read_byte_array();
-    assert_eq!(c1,c2);
+    assert_eq!(c1, c2);
 }
 
 #[test]
-fn challenge_in_accumulation() {
-    let mut t1 = Transcript::new_blank_accumulator();
-    let mut t2 = Transcript::new_blank_accumulator();
+fn accumulation_shake128() {
+    run_accumulation::<Shake128>();
+}
+
+#[test]
+fn accumulation_keccak256() {
+    run_accumulation::<CounterXofHasher<Keccak256>>();
+}
+
+fn run_challenge_in_accumulation<X: TranscriptXof>() {
+    let mut t1: Transcript<X> = Transcript::new_blank_accumulator();
+    let mut t2: Transcript<X> = Transcript::new_blank_accumulator();
 
     let commitment1 = b"commitment data 1";
     let commitment2 = b"commitment data 2";
@@ -120,10 +129,48 @@ fn challenge_in_accumulation() {
     t2.write_bytes(commitment2);
 
     let acc = t2.accumulator_finalize();
-    let mut t3 = Transcript::from_accumulation(acc);
+    let mut t3: Transcript<X> = Transcript::from_accumulation(acc);
 
     let c1: [u8; 32] = t1.challenge(b"challenge").read_byte_array();
     let c2: [u8; 32] = t3.challenge(b"challenge").read_byte_array();
 
     assert_eq!(c1, c2);
+}
+
+#[test]
+fn challenge_in_accumulation_shake128() {
+    run_challenge_in_accumulation::<Shake128>();
+}
+
+#[test]
+fn challenge_in_accumulation_keccak256() {
+    run_challenge_in_accumulation::<CounterXofHasher<Keccak256>>();
+}
+
+/// Sanity check that the two XOFs don't accidentally produce the same
+/// stream — they shouldn't, but it would be a very bad day if they did.
+#[test]
+fn shake128_and_keccak256_differ() {
+    let label = b"same label";
+    let mut ts: Transcript = Transcript::new_labeled(label); //default to Shake128
+    let mut tk: KeccakTranscript = Transcript::new_labeled(label);
+    let cs: [u8; 32] = ts.challenge(b"c").read_byte_array();
+    let ck: [u8; 32] = tk.challenge(b"c").read_byte_array();
+    assert_ne!(cs, ck);
+}
+
+/// The `KeccakTranscript` alias is the intended EVM-friendly entry point.
+/// This test that it actually functions.
+#[test]
+fn keccak_transcript_actually_generate_different_output() {
+    let mut t: KeccakTranscript = Transcript::new_labeled(b"evm-test");
+    t.write_bytes(b"public input");
+    let c1: [u8; 32] = t.challenge(b"challenge-1").read_byte_array();
+    t.write_bytes(b"more data");
+    let c2: [u8; 32] = t.challenge(b"challenge-2").read_byte_array();
+    assert_ne!(c1, c2);
+    //even with no append re-squeezing gives a fresh output
+    let c3: [u8; 32] = t.challenge(b"challenge-2").read_byte_array();
+    assert_ne!(c2, c3);
+
 }
