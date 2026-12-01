@@ -21,15 +21,28 @@ use ark_serialize::{CanonicalSerialize};
 use ark_ff::{Field,PrimeField};
 
 
-pub use sha3::{Shake128};
+pub use sha3::{Shake128, Shake128Reader, Keccak256};
 pub use digest;
 use digest::{Update,XofReader,ExtendableOutput};
+
+pub mod counter_xof;
+pub use counter_xof::{CounterXofHasher, CounterXofReader};
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(any(test, debug_assertions))]
 pub mod debug;
+
+/// XOFs usable as a Fiat-Shamir transcript primitive.
+///
+/// Implemented out of the box for native XOFs like [`sha3::Shake128`].
+///
+/// For EVM-precompile-friendly transcripts, we wrap a fixed-output
+/// [`digest::Digest`] which has a precomplie with [`CounterXofHasher`]
+/// (e.g. `CounterXofHasher<Keccak256>`).
+pub trait TranscriptXof: Update + ExtendableOutput + Default + Clone {}
+impl<T: Update + ExtendableOutput + Default + Clone> TranscriptXof for T {}
 
 /// Trascript labels.
 /// 
@@ -64,46 +77,46 @@ impl<T: Borrow<[u8]>> AsLabel for IsLabel<T> {
 /// 
 /// We permit `&[u8]` and `AsLabel<T>` here too, but caution that
 /// `&[u8]` needs internal applicaiton domain seperation. 
-pub trait IntoTranscript {
-    type Taken: BorrowMut<Transcript>;
+pub trait IntoTranscript<X: TranscriptXof = Shake128> {
+    type Taken: BorrowMut<Transcript<X>>;
     fn into_transcript(self) -> Self::Taken;
 }
-impl<B: BorrowMut<Transcript>> IntoTranscript for B {
+impl<X: TranscriptXof, B: BorrowMut<Transcript<X>>> IntoTranscript<X> for B {
     type Taken = B;
     fn into_transcript(self) -> B { self }
 }
-impl<T: Borrow<[u8]>> IntoTranscript for IsLabel<T> {
-    type Taken = Transcript;
-    fn into_transcript(self) -> Transcript {
-        Transcript::new_labeled(self)
+impl<X: TranscriptXof, T: Borrow<[u8]>> IntoTranscript<X> for IsLabel<T> {
+    type Taken = Transcript<X>;
+    fn into_transcript(self) -> Transcript<X> {
+        Transcript::<X>::new_labeled(self)
     }
 }
-impl<'a> IntoTranscript for &'a [u8] {
-    type Taken = Transcript;
-    fn into_transcript(self) -> Transcript {
-        Transcript::from_accumulation(self)
+impl<'a, X: TranscriptXof> IntoTranscript<X> for &'a [u8] {
+    type Taken = Transcript<X>;
+    fn into_transcript(self) -> Transcript<X> {
+        Transcript::<X>::from_accumulation(self)
     }
 }
-impl<'a, const N: usize> IntoTranscript for &'a [u8; N] {
-    type Taken = Transcript;
-    fn into_transcript(self) -> Transcript {
-        Transcript::from_accumulation(self)
+impl<'a, X: TranscriptXof, const N: usize> IntoTranscript<X> for &'a [u8; N] {
+    type Taken = Transcript<X>;
+    fn into_transcript(self) -> Transcript<X> {
+        Transcript::<X>::from_accumulation(self)
     }
 }
 
 /// Inner hasher or accumulator object.
-/// 
+///
 /// We make this distinction at runtime instead of at compile-time
 /// for simplicity elsewhere.
 #[derive(Clone)]
-enum Mode {
-    /// Actual Shake128 hasher being written to.
-    Hash(Shake128),
+enum Mode<X: TranscriptXof> {
+    /// Actual XOF hasher being written to.
+    Hash(X),
     /// Accumulate bytes instead of hashing them.
     Accumulate(Vec<u8>),
 }
 
-impl Mode {
+impl<X: TranscriptXof> Mode<X> {
     /// Abstracts over the writing modes
     fn raw_write(&mut self, bytes: &[u8]) {
         match self {
@@ -113,15 +126,15 @@ impl Mode {
     }
 
     /// Switch from writing to reading
-    /// 
+    ///
     /// Panics if called in accumulation mode
-    fn raw_reader(self) -> Reader {
+    fn raw_reader(self) -> Reader<X::Reader> {
         #[cfg(feature = "debug-transcript")]
-        println!("Shake128 {}transcript XoF reader",self.debug_name);
+        println!("transcript XoF reader");
         match self {
             Mode::Hash(hasher) => Reader(hasher.clone().finalize_xof()),
             Mode::Accumulate(acc) => {
-                let mut t = Transcript::from_accumulation(acc);
+                let mut t = Transcript::<X>::from_accumulation(acc);
                 t.seperate();
                 t.mode.raw_reader()
             }
@@ -129,34 +142,37 @@ impl Mode {
     }
 }
 
-/// Shake128 transcript style hasher.
+/// Fiat-Shamir transcript parameterised over an XOF primitive.
+///
+/// Defaults to [`Shake128`].
+///
 #[derive(Clone)]
-pub struct Transcript {
+pub struct Transcript<X: TranscriptXof = Shake128> {
     /// Length writen between `seperate()` calls.  Always less than 2^31.
     /// `None` means `write` was not yet invoked, so seperate() does nothing.
     /// We need this to distinguish zero length write calls.
     length: Option<u32>,
-    /// Actual Shake128 hasher being written to, or maybe an accumulator
-    mode: Mode,
+    /// Actual XOF hasher being written to, or maybe an accumulator
+    mode: Mode<X>,
     /// Is this a witness transcript?
     #[cfg(feature = "debug-transcript")]
     debug_name: &'static str,
 }
 
-impl Default for Transcript {
+impl<X: TranscriptXof> Default for Transcript<X> {
     /// Create a fresh empty `Transcript`.
-    fn default() -> Transcript {
-        Transcript::new_blank()
+    fn default() -> Transcript<X> {
+        Transcript::<X>::new_blank()
     }
 }
 
-impl Update for Transcript {
+impl<X: TranscriptXof> Update for Transcript<X> {
     fn update(&mut self, bytes: &[u8]) {
         self.write_bytes(bytes);
     }
 }
 
-impl Write for Transcript {
+impl<X: TranscriptXof> Write for Transcript<X> {
     // Always succeed fully
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.write_bytes(bytes);
@@ -166,57 +182,57 @@ impl Write for Transcript {
     // Always succeed immediately
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }    
+    }
 }
 
 
-impl Transcript {
-    /// Create a `Transcript` from `Shake128`.
-    pub fn from_shake128(hasher: Shake128) -> Transcript {
+impl<X: TranscriptXof> Transcript<X> {
+    /// Create a `Transcript` from a fresh XOF hasher.
+    pub fn from_hasher(hasher: X) -> Transcript<X> {
         Transcript {
             length: None,
             mode: Mode::Hash(hasher),
             #[cfg(feature = "debug-transcript")]
             debug_name: "",
-        } 
+        }
     }
 
     /// Create a `Transcript` from previously accumulated bytes.
-    /// 
+    ///
     /// We do not domain seperate these initial bytes, but we domain
     /// seperate everything after this, making this safe.
-    pub fn from_accumulation(acc: impl AsRef<[u8]>) -> Transcript {
-        let mut hasher = Shake128::default();
+    pub fn from_accumulation(acc: impl AsRef<[u8]>) -> Transcript<X> {
+        let mut hasher = X::default();
         hasher.update(acc.as_ref());
-        Transcript::from_shake128(hasher)
+        Transcript::<X>::from_hasher(hasher)
     }
 
     /// Create an empty `Transcript`.
-    pub fn new_blank() -> Transcript {
+    pub fn new_blank() -> Transcript<X> {
         #[cfg(feature = "debug-transcript")]
-        println!("Initial Shake128 transcript..");
-        Transcript::from_accumulation(&[])
+        println!("Initial transcript..");
+        Transcript::<X>::from_accumulation(&[])
     }
 
     /// Create a fresh `Transcript` with an initial domain label.
-    /// 
+    ///
     /// We implicitly have an initial zero length user data write
     /// preceeding this first label.
-    pub fn new_labeled(label: impl AsLabel) -> Transcript {
-        let mut t = Transcript::new_blank();
+    pub fn new_labeled(label: impl AsLabel) -> Transcript<X> {
+        let mut t = Transcript::<X>::new_blank();
         t.label(label);
         t
     }
-    
+
     /// Create an empty `Transcript` in bytes accumulation mode.
-    /// 
-    /// You cannot create `Reader`s in accumulation mode, but 
+    ///
+    /// You cannot create `Reader`s in accumulation mode, but
     /// `accumulator_finalize` exports the accumulated `Vec<u8>`.
     /// You could then transport this elsewhere and start a
     /// real hasher using `from_accumulation`.
-    pub fn new_blank_accumulator() -> Transcript {
+    pub fn new_blank_accumulator() -> Transcript<X> {
         #[cfg(feature = "debug-transcript")]
-        println!("Initial Shake128 transcript..");
+        println!("Initial transcript..");
         Transcript {
             length: None,
             mode: Mode::Accumulate(Vec::new()),
@@ -256,7 +272,7 @@ impl Transcript {
     /// length inputs.
     pub fn seperate(&mut self) {
         #[cfg(feature = "debug-transcript")]
-        println!("Shake128 {}transcript seperator: {}",self.debug_name, self.length);
+        println!("{}transcript seperator: {:?}", self.debug_name, self.length);
         if let Some(l) = self.length {
             self.mode.raw_write( & l.to_be_bytes() ); 
         }
@@ -275,10 +291,10 @@ impl Transcript {
             #[cfg(feature = "debug-transcript")]
             match ark_std::str::from_utf8(bytes) {
                 Ok(s) => {
-                    println!("Shake128 {}transcript write of {} bytes: b\"{}\"", self.debug_name, l, s);
+                    println!("{}transcript write of {} bytes: b\"{}\"", self.debug_name, l, s);
                 }
                 Err(_) => {
-                    println!("Shake128 {}transcript write of {} bytes out of {}", self.debug_name, l, bytes.len());
+                    println!("{}transcript write of {} bytes out of {}", self.debug_name, l, bytes.len());
                 }
             }
             self.mode.raw_write( &bytes[0..l] );
@@ -354,9 +370,9 @@ impl Transcript {
     /// 
     /// Invoking `self.label(label)` has the same effect upon `self`,
     /// but the reader returnned cannot be obtained by any combinataion of other methods.
-    pub fn challenge(&mut self, label: impl AsLabel) -> Reader {
+    pub fn challenge(&mut self, label: impl AsLabel) -> Reader<X::Reader> {
         #[cfg(feature = "debug-transcript")]
-        println!("Shake128 {}transcript challenge",self.debug_name);
+        println!("{}transcript challenge", self.debug_name);
         self.label(label);
         self.write_bytes(b"challenge");
         let reader = self.mode.clone().raw_reader();
@@ -365,17 +381,17 @@ impl Transcript {
     }
 
     /// Forks transcript to prepare a witness reader.
-    /// 
+    ///
     /// We `clone` the transcript and `label` this clone, but do not
     /// touch the original.  After forking, you should write any
     /// secret seeds into the transcript, and then invoke `witness`
     /// with system randomness.
-    pub fn fork(&self, label: impl AsLabel) -> Transcript {
+    pub fn fork(&self, label: impl AsLabel) -> Transcript<X> {
         let mut fork = self.clone();
         #[cfg(feature = "debug-transcript")]
         {
             fork.debug_name = "witness ";
-            println!("Shake128 {}transcript forked", self.debug_name);
+            println!("{}transcript forked", self.debug_name);
         }
         // Invoking label forces an extra `seperate` vs `challenge`
         fork.label(label);
@@ -404,7 +420,7 @@ impl Transcript {
     /// ala `&mut ark_transcript::debug::TestVectorFakeRng`.
     /// We suggest implementing this choice inside your secret key type,
     /// along side whatever supplies secret seeds.
-    pub fn witness(mut self, rng: &mut (impl RngCore+CryptoRng)) -> Reader {
+    pub fn witness(mut self, rng: &mut (impl RngCore+CryptoRng)) -> Reader<X::Reader> {
         self.seperate();
         let mut rand = [0u8; 32];
         rng.fill_bytes(&mut rand);
@@ -414,12 +430,14 @@ impl Transcript {
 }
 
 
-/// Shake128 transcript style XoF reader, used for both 
-/// Fiat-Shamir challenges and witnesses.
+/// Transcript XoF reader, used for both Fiat-Shamir challenges and witnesses.
+///
+/// Parameterised over the concrete [`XofReader`] type produced by the
+/// chosen XOF primitive. Defaults to [`Shake128Reader`].
 #[repr(transparent)]
-pub struct Reader(sha3::Shake128Reader);
+pub struct Reader<R: XofReader = Shake128Reader>(R);
 
-impl Reader {
+impl<R: XofReader> Reader<R> {
     /// Read bytes from the transcript into the buffer.
     pub fn read_bytes(&mut self, buf: &mut [u8]) {
         XofReader::read(&mut self.0, buf);
@@ -445,7 +463,7 @@ impl Reader {
     }
 
     /// Sample a `T` using `ark_std:::UniformRand`
-    /// 
+    ///
     /// Arkworks always does rejection sampling so far, so
     /// constant-time-ness depends the object being sampled.
     pub fn read_uniform<T: UniformRand>(&mut self) -> T {
@@ -456,7 +474,7 @@ impl Reader {
     /// a 128 bit larger array of random bytes.
     ///
     /// Identical to the [IETF hash-to-curve draft](https://datatracker.ietf.org/doc/draft-irtf-cfrg-hash-to-curve/14/)
-    /// except we only supports prime fields here, making this 
+    /// except we only supports prime fields here, making this
     /// compatable with constant-time implementation.
     pub fn read_reduce<F: PrimeField>(&mut self) -> F {
         xof_read_reduced::<F,Self>(self)
@@ -493,14 +511,14 @@ const fn get_len_per_elem<F: Field, const SEC_PARAM: usize>() -> usize {
     bytes_per_base_field_elem as usize
 }
 
-impl XofReader for Reader {
+impl<R: XofReader> XofReader for Reader<R> {
     fn read(&mut self, dest: &mut [u8]) {
         self.read_bytes(dest);
     }
 }
 
 /// Read bytes from the transcript. Always succeed fully.
-impl Read for Reader {
+impl<R: XofReader> Read for Reader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.read_bytes(buf);
         Ok(buf.len())
@@ -513,7 +531,7 @@ impl Read for Reader {
 }
 
 /// Read bytes from the transcript. Always succeed fully
-impl RngCore for Reader {
+impl<R: XofReader> RngCore for Reader<R> {
     fn next_u32(&mut self) -> u32 {
         let mut b = [0u8; 4];
         self.read_bytes(&mut b);
@@ -532,5 +550,5 @@ impl RngCore for Reader {
         Ok(())
     }
 }
-impl CryptoRng for Reader { }
+impl<R: XofReader> CryptoRng for Reader<R> { }
 
