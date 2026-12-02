@@ -159,6 +159,25 @@ fn shake128_and_keccak256_differ() {
     assert_ne!(cs, ck);
 }
 
+/// `read_u128` and `read_u128_be` draw the same 16 bytes from the challenge
+/// stream; the BE and LE interpretations of those bytes are byte-reversed
+/// representations of each other.
+fn run_u128_le_vs_be<X: TranscriptXof>() {
+    let mut t1: Transcript<X> = Transcript::new_labeled(b"u128-endian-test");
+    t1.write_bytes(b"public input");
+    let mut t2 = t1.clone();
+    let le = t1.challenge(b"c").read_u128();
+    let be = t2.challenge(b"c").read_u128_be();
+    assert_eq!(le.swap_bytes(), be);
+    assert_eq!(le.to_le_bytes(), be.to_be_bytes());
+}
+
+#[test]
+fn u128_le_vs_be_shake128() { run_u128_le_vs_be::<Shake128>(); }
+
+#[test]
+fn u128_le_vs_be_keccak256() { run_u128_le_vs_be::<CounterXofHasher<Keccak256>>(); }
+
 /// The `KeccakTranscript` alias is the intended EVM-friendly entry point.
 /// This test that it actually functions.
 #[test]

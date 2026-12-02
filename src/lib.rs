@@ -438,24 +438,31 @@ impl<X: TranscriptXof> Transcript<X> {
 pub struct Reader<R: XofReader = Shake128Reader>(R);
 
 impl<R: XofReader> Reader<R> {
-    /// Read bytes from the transcript into the buffer.
+    /// Read bytes from the challenge stream into the buffer.
     pub fn read_bytes(&mut self, buf: &mut [u8]) {
         XofReader::read(&mut self.0, buf);
     }
 
-    /// Read bytes from the transcript. Always succeed fully.
+    /// Read `N` bytes from the challenge stream. Always succeed fully.
     pub fn read_byte_array<const N: usize>(&mut self) -> [u8; N] {
         let mut buf = [0u8; N];
         self.read_bytes(&mut buf);
         buf
     }
 
-    /// Read a u128 from the transcript. Always succeed fully.
+    /// Read a u128 from the challenge stream, little-endian. Always succeed fully.
     pub fn read_u128(&mut self) -> u128 {
         u128::from_le_bytes(self.read_byte_array())
     }
 
-    /// Sample a small 128 bit field element
+    /// Read a u128 from the challenge stream, big-endian. Always succeed fully.
+    ///
+    /// This is more cost efficient on big-endian oriented networks such as EVM.
+    pub fn read_u128_be(&mut self) -> u128 {
+        u128::from_be_bytes(self.read_byte_array())
+    }
+
+    /// Sample a small 128 bit field element from the challenge stream.
     ///
     /// Insecure for some use cases, but handy for delinearization type tricks.
     pub fn read_128bit_scalar<F: Field>(&mut self) -> F {
@@ -473,9 +480,11 @@ impl<R: XofReader> Reader<R> {
     /// Sample a prime field element using reduction mod the order from
     /// a 128 bit larger array of random bytes.
     ///
-    /// Identical to the [IETF hash-to-curve draft](https://datatracker.ietf.org/doc/draft-irtf-cfrg-hash-to-curve/14/)
+    /// Identical to [RFC 9380 `hash_to_field`](https://datatracker.ietf.org/doc/html/rfc9380)
     /// except we only supports prime fields here, making this
     /// compatable with constant-time implementation.
+    ///
+    /// There is no BE version as it complies with the H2C RFC Spec
     pub fn read_reduce<F: PrimeField>(&mut self) -> F {
         xof_read_reduced::<F,Self>(self)
     }
@@ -498,8 +507,8 @@ pub fn xof_read_reduced<F: PrimeField,R: XofReader>(xof: &mut R) -> F {
 
 /// This function computes the length in bytes that a hash function should output
 /// for hashing an element of type `Field`.
-/// See section 5.1 and 5.3 of the
-/// [IETF hash-to-curve standardization draft](https://datatracker.ietf.org/doc/draft-irtf-cfrg-hash-to-curve/14/)
+/// See sections 5.1 and 5.3 of
+/// [RFC 9380](https://datatracker.ietf.org/doc/html/rfc9380).
 const fn get_len_per_elem<F: Field, const SEC_PARAM: usize>() -> usize {
     // ceil(log(p))
     let base_field_size_in_bits = F::BasePrimeField::MODULUS_BIT_SIZE as usize;
